@@ -13,6 +13,10 @@ DrugExplorer.Api -> DrugExplorer.Application -> DrugExplorer.Domain
 
 `Domain` has no dependencies on other layers. `Application` owns business orchestration and interfaces. `Persistence` owns EF Core and SQL Server. `Infrastructure` owns external HTTP clients, mappings, and vector-search implementations. `Api` owns HTTP, DTOs, middleware, and dependency-injection wiring.
 
+## AI and vector provider scope
+
+The current Qdrant and Ollama adapters are for local development and local tests only. Azure deployments are intended to use Azure AI Search for vector search/indexing and Azure OpenAI Service for embeddings and chat. Those Azure adapters are not implemented yet. Keep both provider sets behind the existing Application interfaces; run tests locally without requiring live Azure services.
+
 ## Projects
 
 | Project | Responsibility |
@@ -21,7 +25,7 @@ DrugExplorer.Api -> DrugExplorer.Application -> DrugExplorer.Domain
 | `src/DrugExplorer.Application` | Services and interfaces; no HTTP or EF Core references |
 | `src/DrugExplorer.Domain` | Entities, enums, value objects, domain models, exceptions |
 | `src/DrugExplorer.Persistence` | `DrugExplorerDbContext`, migrations, SQL repositories |
-| `src/DrugExplorer.Infrastructure` | OpenFDA, Ollama, vector stores, external mappings |
+| `src/DrugExplorer.Infrastructure` | OpenFDA, local Ollama/Qdrant adapters, vector stores, external mappings, `DrugIngested` outbox publisher (Service Bus) |
 | `tests/DrugExplorer.Tests` | MSTest unit and integration tests |
 
 ## Main endpoints
@@ -34,7 +38,7 @@ Base route: `api/drugs`
 | `GET` | `/semantic-search?query=&topK=` | `ISemanticSearchService` | Embedding-based search over drug chunks |
 | `POST` | `/ask` | `IRagAnswerService` | Grounded answer from retrieved label chunks |
 | `POST` | `/seed-medicaments?targetCount=` | `IMedicamentSeedService` | Bulk-populate the Drugs table from OpenFDA |
-| `POST` | `/build-vector-index` | `IVectorIndexBuildService` | Embed every Drugs chunk missing from Qdrant, one by one; idempotent |
+| `POST` | `/build-vector-index` | `IVectorIndexBuildService` | Embed every Drugs chunk missing from the configured vector store; idempotent |
 | `GET` | `/analytics` | search-history repository | Aggregate search metrics |
 
 Swagger is available at `/swagger` when the API is running.
@@ -42,39 +46,39 @@ Swagger is available at `/swagger` when the API is running.
 ## Current runtime wiring
 
 - SQL Server stores `Drugs` (source data) and `DrugEmbeddings` (written by search-time ingestion).
-- `QdrantVectorStore` implements both `IVectorStore` (`CountAsync`, `SearchAsync`) and `IVectorIndexWriter` (`EnsureCollectionAsync`, `GetExistingIdsAsync`, `UpsertAsync`) over the Qdrant REST API.
+- `QdrantVectorStore` is the current local adapter. It implements both `IVectorStore` (`CountAsync`, `SearchAsync`) and `IVectorIndexWriter` (`EnsureCollectionAsync`, `GetExistingIdsAsync`, `UpsertAsync`) over the Qdrant REST API.
 - Qdrant collection `drug_chunks`: 768 dimensions, `Cosine` distance; payload `DrugKey`, `BrandName`, `GenericName`, `ChunkType`, `ChunkText`. Point id is a deterministic GUID from `DrugKey` + `ChunkType` (`DrugChunks.BuildPointId`).
 - Config section `Qdrant`: `BaseUrl`, `CollectionName`, `VectorSize`, `TimeoutSeconds`, `ApiKey`.
 - `InMemoryVectorStore` still exists as `IReloadableVectorStore` (adds `ReloadAsync`) but is not registered in DI.
-- `OllamaEmbeddingClient` uses `nomic-embed-text` at `http://localhost:11434/`.
-- `OllamaChatClient` uses `qwen2.5:1.5b`; its timeout is 180 seconds because model loading can be slow.
+- `OllamaEmbeddingClient` is the local embedding adapter and uses `nomic-embed-text` at `http://localhost:11434/`.
+- `OllamaChatClient` is the local chat adapter and uses `qwen2.5:1.5b`; its timeout is 180 seconds because model loading can be slow.
 - OpenFDA is accessed through a typed client with a 10-second timeout.
 
-Startup applies EF migrations and then ensures the Qdrant collection exists; if Qdrant is unreachable it only logs a warning. An existing collection with a different size or distance throws.
+In the current local configuration, startup applies EF migrations and then ensures the Qdrant collection exists; if Qdrant is unreachable it only logs a warning. An existing collection with a different size or distance throws. Azure startup behavior will be defined by the Azure AI Search adapter.
 
-Ollama and Qdrant must both be running for embedding, search and RAG. The collection stays empty until `POST /api/drugs/build-vector-index` (or search-time ingestion) populates it.
+For local embedding, semantic search, and RAG, both Ollama and Qdrant must be running. The collection stays empty until `POST /api/drugs/build-vector-index` (or search-time ingestion) populates it. Azure uses Azure OpenAI Service and Azure AI Search instead.
 
 ## Request flows
 
 ### Drug search
 
-`DrugsController` -> `DrugSearchService` -> normalization -> memory cache -> OpenFDA on cache miss -> grouping. A cache miss also starts bounded background knowledge ingestion in its own DI scope. Ingestion extracts label sections, deduplicates `(DrugKey, ChunkType)`, creates Ollama embeddings, writes SQL, and upserts the points to Qdrant.
+`DrugsController` -> `DrugSearchService` -> normalization -> memory cache -> OpenFDA on cache miss -> grouping. A cache miss also starts bounded background knowledge ingestion in its own DI scope. Ingestion extracts label sections, deduplicates `(DrugKey, ChunkType)`, creates embeddings through the configured provider, writes SQL, and upserts points through the configured vector-store adapter.
 
 ### Vector index build
 
-`VectorIndexBuildService` pages through `Drugs` (100 per page, ordered by `Id`), builds chunks per drug, skips empty text and ids already in Qdrant (one batch existence check per page), then embeds and upserts each missing chunk individually. Per-chunk failures are logged and counted. Returns `DrugsScanned`, `ChunksEmbedded`, `ChunksSkippedExisting`, `ChunksFailed`.
+`VectorIndexBuildService` pages through `Drugs` (100 per page, ordered by `Id`), builds chunks per drug, skips empty text and ids already in the configured vector store (one batch existence check per page), then embeds and upserts each missing chunk individually. Per-chunk failures are logged and counted. Returns `DrugsScanned`, `ChunksEmbedded`, `ChunksSkippedExisting`, `ChunksFailed`.
 
 ### Semantic search
 
-`SemanticSearchService` embeds the query, asks `IVectorStore.SearchAsync` (Qdrant) for `topK * 5` cosine-similarity hits, groups hits by `DrugKey`, keeps the best hit per drug, and returns the requested number of drug results.
+`SemanticSearchService` embeds the query, asks `IVectorStore.SearchAsync` for `topK * 5` similarity hits, groups hits by `DrugKey`, keeps the best hit per drug, and returns the requested number of drug results. Local mode uses Qdrant; Azure mode is planned to use Azure AI Search.
 
 ### RAG ask
 
-`RagAnswerService` embeds the question, retrieves up to five chunks, keeps hits with similarity at least `0.35`, and builds a cited prompt for Ollama. With no qualifying context it returns a non-grounded fallback instead of guessing. Successful answers include source chunk text and similarity values.
+`RagAnswerService` embeds the question, retrieves up to five chunks, keeps hits with similarity at least `0.35`, and builds a cited prompt for the configured chat provider. With no qualifying context it returns a non-grounded fallback instead of guessing. Successful answers include source chunk text and similarity values. Local mode uses Ollama; Azure mode is planned to use Azure OpenAI Service.
 
 ## Persistence
 
-`DrugEmbeddings` has a unique index on `(DrugKey, ChunkType)`. Repositories use `DrugExplorerDbContext` directly; there is no generic repository abstraction.
+`DrugEmbeddings` has a unique index on `(DrugKey, ChunkType)`. Repositories use `DrugExplorerDbContext` directly; there is no generic repository abstraction. `DrugIngestedOutboxMessages` is a transactional outbox: `MedicamentRepo.InsertAsync`/`AddRangeAsync` write a row in the same `SaveChangesAsync` call as the `Drug` insert, keyed by `DrugChunks.BuildDrugKey(GenericName, BrandName)`. See "DrugIngested events" below.
 
 ## Error handling
 
@@ -94,21 +98,30 @@ flowchart LR
     Ing & Build --> IVW[IVectorIndexWriter]
     Rag & Sem & Ing & Build --> Emb[IEmbeddingService]
     Build --> Repo[IMedicamentRepository]
-    IVS -.implemented by.-> Q[QdrantVectorStore]
-    IVW -.implemented by.-> Q
+    IVS -.local implementation.-> Q[QdrantVectorStore]
+    IVW -.local implementation.-> Q
     IVS -.implemented by.-> M[InMemoryVectorStore]
-    Emb --> Ollama[(Ollama)]
-    Q --> Qdrant[(Qdrant)]
+    Emb --> Ollama[(Ollama - local)]
+    Q --> Qdrant[(Qdrant - local)]
+    Emb -.Azure adapter planned.-> AOAI[Azure OpenAI Service]
+    Rag -.Azure chat adapter planned.-> AOAI
+    IVS -.Azure adapter planned.-> AIS[Azure AI Search]
+    IVW -.Azure adapter planned.-> AIS
     Repo --> SQL[(SQL Server)]
 ```
 
-- `IVectorStore` (read) has two implementations: `QdrantVectorStore` (active) and `InMemoryVectorStore` (kept for reference, not registered in DI; it also implements `IReloadableVectorStore`).
-- `IVectorIndexWriter` (write) is implemented only by `QdrantVectorStore`.
-- SQL Server holds the source data (`Drugs`); Qdrant holds vectors plus payload for retrieval.
+- `IVectorStore` (read) has two implementations: `QdrantVectorStore` (active locally) and `InMemoryVectorStore` (kept for reference, not registered in DI; it also implements `IReloadableVectorStore`).
+- `IVectorIndexWriter` (write) is currently implemented by the local `QdrantVectorStore`.
+- Azure adapters for `IVectorStore`, `IVectorIndexWriter`, `IEmbeddingService`, and `IAIModelClientService` are planned, not implemented.
+- SQL Server holds the source data (`Drugs`); the selected vector provider holds vectors and retrieval payload.
+
+## DrugIngested events
+
+When `MedicamentSeedService` inserts drugs from OpenFDA (`POST /api/drugs/seed-medicaments`), `MedicamentRepo` also writes a row to `DrugIngestedOutboxMessages` in the same transaction. The hosted `DrugIngestedOutboxPublisher` (`DrugExplorer.Infrastructure.Messaging`, referencing the `DrugIngested` contract from the sibling `DrugExplorer.Microservices` repository's `DrugExplorer.Contracts` project) polls that table and publishes unpublished rows to Azure Service Bus, then marks them published. The publisher is only registered when `ServiceBus:ConnectionString` and `ServiceBus:DrugIngestedQueueName` are both set; otherwise events simply accumulate in the outbox table until they are. No consumer exists yet — this is intended to let `DrugExplorer.Microservices`' indexing worker move from a manual/HTTP trigger to an event-driven one.
 
 ## Configuration
 
-Settings live in `src/DrugExplorer.Api/appsettings.json`. Put local overrides (for example the connection string) in `appsettings.Development.json`; see `appsettings.Development.json.example`.
+The table below describes the **local Qdrant/Ollama profile**. Settings live in `src/DrugExplorer.Api/appsettings.json`. Put local overrides (for example the connection string) in `appsettings.Development.json`; see `appsettings.Development.json.example`. Azure deployments will use Azure AI Search and Azure OpenAI Service through separate provider configuration and managed identity; that configuration is not implemented yet.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -122,10 +135,14 @@ Settings live in `src/DrugExplorer.Api/appsettings.json`. Put local overrides (f
 | `Qdrant:TimeoutSeconds` | `30` | HTTP timeout for Qdrant calls |
 | `Qdrant:ApiKey` | empty | Sent as the `api-key` header when set |
 | `CacheSettings:EnableCaching` / `SearchCacheTtlMinutes` | `true` / `10` | Search result caching |
+| `ServiceBus:ConnectionString` | empty | Enables `DrugIngestedOutboxPublisher` when set together with the queue name below |
+| `ServiceBus:DrugIngestedQueueName` | empty | Queue `DrugIngested` events are sent to |
 
 If you change the embedding model, change `Qdrant:VectorSize` and use a new collection name (or delete the old collection), because an existing collection with a different size makes startup validation fail.
 
 ## Running locally
+
+The following Qdrant and Ollama setup is only for local development and local tests. Do not deploy these services to Azure.
 
 Prerequisites: .NET 10 SDK, SQL Server, Ollama, and Qdrant.
 
@@ -154,6 +171,8 @@ Prerequisites: .NET 10 SDK, SQL Server, Ollama, and Qdrant.
    The response contains `DrugsScanned`, `ChunksEmbedded`, `ChunksSkippedExisting` and `ChunksFailed`.
 
 ## Testing
+
+Run automated and integration tests locally only. Local provider integration tests may use Qdrant and Ollama; tests for planned Azure adapters should use local fakes/mocks and must not require live Azure services.
 
 ### Automated tests
 
@@ -205,7 +224,7 @@ Invoke-RestMethod -Method Post http://localhost:5034/api/drugs/ask `
   -ContentType 'application/json' -Body '{"question":"Can ibuprofen be used during pregnancy?"}'
 ```
 
-The first `ask` after Ollama starts can be slow while the chat model loads. With an empty collection, both endpoints return an empty result or a non-grounded answer.
+The first local `ask` after Ollama starts can be slow while the chat model loads. With an empty local collection, both endpoints return an empty result or a non-grounded answer.
 
 ### Troubleshooting
 
@@ -213,8 +232,8 @@ The first `ask` after Ollama starts can be slow while the chat model loads. With
 |---|---|
 | Startup warning "Qdrant collection check failed" | Qdrant is not running or `Qdrant:BaseUrl` is wrong |
 | Startup throws about collection size/distance | Collection was created with a different `VectorSize`; delete it or use a new name |
-| 502 from `ask`, `semantic-search` or the build endpoint | Ollama or Qdrant unreachable (`ExternalApiException`) |
-| `ChunksFailed` > 0 | Chunk embedding failed (often text too long or Ollama down); see logs and re-run |
+| 502 from `ask`, `semantic-search` or the build endpoint (local profile) | Ollama or Qdrant unreachable (`ExternalApiException`) |
+| `ChunksFailed` > 0 | Chunk embedding failed (often text too long or the selected embedding provider is unavailable); see logs and re-run |
 | `ask` always ungrounded | Collection empty or no hit reached similarity `0.35` |
 | `dotnet build` fails with NU1301 / 401 | Private NuGet feed in `NuGet.config`; environment issue unrelated to the code |
 
@@ -232,4 +251,4 @@ Before using `dotnet run --no-build`, rebuild after code changes, migrations, or
 
 ## Vector-search direction
 
-Qdrant is installed in the WSL2 distribution `DrugExplorerUbuntu`, exposed at `http://localhost:6333`, and is now the active vector store. SQL Server remains the source of drug data. Remaining migration items (verification report, retries, integration tests, backup) are tracked in [qdrant-migration.md](qdrant-migration.md).
+Qdrant is installed in the WSL2 distribution `DrugExplorerUbuntu` and exposed at `http://localhost:6333` as the active **local** vector store. SQL Server remains the source of drug data. Azure deployment is intended to use Azure AI Search and Azure OpenAI Service instead. Remaining local Qdrant migration items are tracked in [qdrant-migration.md](qdrant-migration.md).

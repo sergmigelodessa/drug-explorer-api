@@ -1,5 +1,6 @@
 using Microsoft.EntityFrameworkCore;
 using DrugExplorer.Application.Interfaces;
+using DrugExplorer.Application.Services;
 using DrugExplorer.Domain.Entities;
 
 namespace DrugExplorer.Persistence.Repositories;
@@ -20,6 +21,7 @@ public class MedicamentRepo : IMedicamentRepository
         ArgumentNullException.ThrowIfNull(drug);
 
         _context.Drugs.Add(drug);
+        EnqueueDrugIngestedEvent(drug);
         await _context.SaveChangesAsync(cancellationToken);
 
         return drug;
@@ -79,8 +81,28 @@ public class MedicamentRepo : IMedicamentRepository
         }
 
         _context.Drugs.AddRange(toInsert);
+        foreach (var drug in toInsert)
+        {
+            EnqueueDrugIngestedEvent(drug);
+        }
         await _context.SaveChangesAsync(cancellationToken);
 
         return toInsert.Count;
+    }
+
+    // Writes the outbox row in the same SaveChanges call as the Drug insert so the event
+    // is never lost; a background publisher drains unpublished rows into Service Bus.
+    private void EnqueueDrugIngestedEvent(Drug drug)
+    {
+        var drugKey = DrugChunks.BuildDrugKey(drug.GenericName, drug.BrandName);
+        if (drugKey.Length == 0)
+        {
+            return;
+        }
+
+        _context.DrugIngestedOutboxMessages.Add(new DrugIngestedOutboxMessage
+        {
+            DrugKey = drugKey
+        });
     }
 }

@@ -17,7 +17,7 @@ namespace DrugExplorer.Persistence.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "8.0.0")
+                .HasAnnotation("ProductVersion", "10.0.0")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -46,6 +46,9 @@ namespace DrugExplorer.Persistence.Migrations
                         .HasColumnType("datetime2")
                         .HasDefaultValueSql("GETUTCDATE()");
 
+                    b.Property<string>("DoNotUse")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("DosageAndAdministration")
                         .HasColumnType("nvarchar(max)");
 
@@ -56,9 +59,6 @@ namespace DrugExplorer.Persistence.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("nvarchar(256)");
 
-                    b.Property<string>("DoNotUse")
-                        .HasColumnType("nvarchar(max)");
-
                     b.Property<string>("EffectiveTime")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
@@ -67,14 +67,14 @@ namespace DrugExplorer.Persistence.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("nvarchar(512)");
 
+                    b.Property<string>("InactiveIngredient")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("IndicationsAndUsage")
                         .HasColumnType("nvarchar(max)");
 
                     b.Property<bool?>("IsOriginalPackager")
                         .HasColumnType("bit");
-
-                    b.Property<string>("InactiveIngredient")
-                        .HasColumnType("nvarchar(max)");
 
                     b.Property<string>("KeepOutOfReachOfChildren")
                         .HasColumnType("nvarchar(max)");
@@ -156,6 +156,15 @@ namespace DrugExplorer.Persistence.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("nvarchar(512)");
 
+                    b.Property<string>("Unii")
+                        .HasMaxLength(256)
+                        .HasColumnType("nvarchar(256)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("datetime2")
+                        .HasDefaultValueSql("GETUTCDATE()");
+
                     b.Property<string>("Version")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
@@ -165,15 +174,6 @@ namespace DrugExplorer.Persistence.Migrations
 
                     b.Property<string>("WhenUsing")
                         .HasColumnType("nvarchar(max)");
-
-                    b.Property<string>("Unii")
-                        .HasMaxLength(256)
-                        .HasColumnType("nvarchar(256)");
-
-                    b.Property<DateTime>("UpdatedAt")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("datetime2")
-                        .HasDefaultValueSql("GETUTCDATE()");
 
                     b.HasKey("Id");
 
@@ -231,6 +231,33 @@ namespace DrugExplorer.Persistence.Migrations
                     b.ToTable("DrugEmbeddings");
                 });
 
+            modelBuilder.Entity("DrugExplorer.Domain.Entities.DrugIngestedOutboxMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("CorrelationId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DrugKey")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("nvarchar(512)");
+
+                    b.Property<DateTimeOffset>("OccurredAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.Property<DateTimeOffset?>("PublishedAtUtc")
+                        .HasColumnType("datetimeoffset");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PublishedAtUtc")
+                        .HasDatabaseName("IX_DrugIngestedOutboxMessages_PublishedAtUtc");
+
+                    b.ToTable("DrugIngestedOutboxMessages");
+                });
 #pragma warning restore 612, 618
         }
     }

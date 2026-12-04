@@ -1,5 +1,7 @@
 # Qdrant Migration
 
+> Scope: this migration documents the local Qdrant provider for development and local tests only. Azure deployments will use Azure AI Search; Qdrant is not an Azure hosting target.
+
 ## Current state
 
 - SQL Server stores `Drugs` and `DrugEmbeddings`.
@@ -18,7 +20,7 @@
 - [x] Introduce an application vector-search abstraction returning the existing `VectorSearchHit` shape or an equivalent domain model.
 - [x] Create and validate the collection at startup; report incompatible vector size or distance clearly.
 - [x] Add an idempotent backfill from SQL Server using deterministic point IDs (`VectorIndexBuildService`; processes one chunk at a time).
-- [ ] Add a verification report for SQL/Qdrant counts, malformed embeddings, dimensions, and sample similarity queries.
+- [x] Add a verification report for SQL/Qdrant counts, malformed embeddings, dimensions, and sample similarity queries. Implemented in `DrugExplorer.Microservices` as `VerificationReportBuilder` (`src/DrugExplorer.Indexing.Core`) plus a CLI (`DrugExplorer.Indexing.VerificationReport`); see `docs/local-indexing.md` there for usage.
 - [x] Change `RagAnswerService` to query Qdrant with the existing top-five and `0.35` threshold behavior.
 - [x] Change `SemanticSearchService` to query Qdrant while preserving grouping by `DrugKey` and the public response contract.
 - [x] Upsert new ingestion chunks to Qdrant and remove the full reload dependency.

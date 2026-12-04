@@ -14,6 +14,8 @@ public class DrugExplorerDbContext : DbContext
 
     public DbSet<Drug> Drugs { get; set; }
 
+    public DbSet<DrugIngestedOutboxMessage> DrugIngestedOutboxMessages { get; set; }
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         base.OnModelCreating(modelBuilder);
@@ -93,6 +95,22 @@ public class DrugExplorerDbContext : DbContext
             entity.HasIndex(e => new { e.DrugKey, e.ChunkType })
                 .IsUnique()
                 .HasDatabaseName("IX_DrugEmbeddings_DrugKey_ChunkType");
+        });
+
+        // Configure DrugIngestedOutboxMessage
+        modelBuilder.Entity<DrugIngestedOutboxMessage>(entity =>
+        {
+            entity.HasKey(e => e.Id);
+
+            entity.Property(e => e.DrugKey)
+                .IsRequired()
+                .HasMaxLength(512);
+
+            entity.Property(e => e.OccurredAtUtc)
+                .IsRequired();
+
+            entity.HasIndex(e => e.PublishedAtUtc)
+                .HasDatabaseName("IX_DrugIngestedOutboxMessages_PublishedAtUtc");
         });
 
     }

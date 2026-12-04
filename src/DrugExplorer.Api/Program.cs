@@ -1,10 +1,12 @@
 using Microsoft.EntityFrameworkCore;
+using Azure.Messaging.ServiceBus;
 using DrugExplorer.Api.Mappings;
 using DrugExplorer.Api.Middleware;
 using DrugExplorer.Application.Interfaces;
 using DrugExplorer.Application.Services;
 using DrugExplorer.Infrastructure.Clients;
 using DrugExplorer.Infrastructure.Mappings;
+using DrugExplorer.Infrastructure.Messaging;
 using DrugExplorer.Infrastructure.VectorSearch;
 using DrugExplorer.Persistence;
 using DrugExplorer.Persistence.Repositories;
@@ -102,12 +104,24 @@ builder.Services.AddScoped<IDrugSearchService, DrugSearchService>();
 builder.Services.AddScoped<IOpenFdaMapper, OpenFdaMapper>();
 builder.Services.AddScoped<IDrugEmbeddingRepository, DrugEmbeddingRepository>();
 builder.Services.AddScoped<IMedicamentRepository, MedicamentRepo>();
+builder.Services.AddScoped<IDrugIngestedOutbox, DrugIngestedOutbox>();
 builder.Services.AddScoped<IDrugKnowledgeIngestionService, DrugKnowledgeIngestionService>();
 builder.Services.AddScoped<IMedicamentSeedService, MedicamentSeedService>();
 builder.Services.AddScoped<IVectorIndexBuildService, VectorIndexBuildService>();
 builder.Services.AddScoped<ISemanticSearchService, SemanticSearchService>();
 builder.Services.AddScoped<IRagCustomQuestionService, RagCustomQuestionService>();
 builder.Services.AddScoped<DrugResultMapper>();
+
+// DrugIngested publishing is optional: without Service Bus configuration, events stay
+// queued in the outbox table until ServiceBus:ConnectionString/DrugIngestedQueueName are set.
+var serviceBusConnectionString = builder.Configuration["ServiceBus:ConnectionString"];
+var drugIngestedQueueName = builder.Configuration["ServiceBus:DrugIngestedQueueName"];
+if (!string.IsNullOrWhiteSpace(serviceBusConnectionString) && !string.IsNullOrWhiteSpace(drugIngestedQueueName))
+{
+    builder.Services.AddSingleton(new ServiceBusClient(serviceBusConnectionString));
+    builder.Services.AddSingleton(sp => sp.GetRequiredService<ServiceBusClient>().CreateSender(drugIngestedQueueName));
+    builder.Services.AddHostedService<DrugIngestedOutboxPublisher>();
+}
 
 var app = builder.Build();
 

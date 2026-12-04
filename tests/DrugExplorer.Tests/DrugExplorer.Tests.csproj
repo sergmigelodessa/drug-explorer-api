@@ -25,6 +25,8 @@
     <ProjectReference Include="..\..\src\DrugExplorer.Application\DrugExplorer.Application.csproj" />
     <ProjectReference Include="..\..\src\DrugExplorer.Domain\DrugExplorer.Domain.csproj" />
     <ProjectReference Include="..\..\src\DrugExplorer.Persistence\DrugExplorer.Persistence.csproj" />
+    <ProjectReference Include="..\..\src\DrugExplorer.Infrastructure\DrugExplorer.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\DrugExplorer.Microservices\src\DrugExplorer.Contracts\DrugExplorer.Contracts.csproj" />
   </ItemGroup>
 
 </Project>
